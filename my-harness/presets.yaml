@@ -1,0 +1,15 @@
+# 预设声明：对应 dsh 里 Cordis YAML 写的 agent preset。
+# 一个 preset 就是一组子插件（这里是工具）的命名组合；
+# 会话启动时按 default 选中的预设装配工具集。
+default: standard
+
+presets:
+  standard:
+    name: 标准模式
+    description: 带联网搜索和网页读取的通用助手
+    plugins: [web-search, web-fetch]
+
+  offline:
+    name: 离线模式
+    description: 不挂任何工具
+    plugins: []
