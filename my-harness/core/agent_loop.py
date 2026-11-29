@@ -117,6 +117,7 @@ class AgentLoop:
         self.messages.append({"role": "user", "content": user_input})
         self._persist(self.messages[-1])
         schemas = self.registry.schemas(self.tools)
+        enabled_tools = {tool.name: tool for tool in self.tools}
         try:
             max_rounds = int(os.getenv("AGENT_MAX_ROUNDS", "8"))
         except ValueError as exc:
@@ -134,8 +135,9 @@ class AgentLoop:
                 answer = msg.content or "（无内容回复）"
                 return answer
 
-            for call in msg.tool_calls:
+            for call_index, call in enumerate(msg.tool_calls):
                 name = call.function.name
+                cancelled = False
                 try:
                     args = json.loads(call.function.arguments or "{}")
                 except json.JSONDecodeError:
@@ -146,14 +148,18 @@ class AgentLoop:
                 else:
                     self._emit("tool_call", {"name": name, "args": args})
 
-                    tool = self.registry.get(name)
+                    tool = enabled_tools.get(name)
                     t0 = time.time()
                     if tool is None:
-                        result = f"未知工具：{name}"
+                        result = f"工具未在当前预设中启用或不存在：{name}"
                         self._emit("tool_error", {"name": name, "error": result})
                     else:
                         try:
                             result = tool.execute(args)
+                        except KeyboardInterrupt:
+                            result = "工具执行已被用户取消。"
+                            cancelled = True
+                            self._emit("tool_error", {"name": name, "error": result})
                         except Exception as exc:
                             result = f"工具执行异常：{type(exc).__name__}: {exc}"
                             self._emit("tool_error", {"name": name, "error": result})
@@ -174,8 +180,25 @@ class AgentLoop:
                 }
                 self.messages.append(tool_message)
                 self._persist(tool_message)
+                if cancelled:
+                    for pending_call in msg.tool_calls[call_index + 1 :]:
+                        pending_result = "因用户取消，本工具调用未执行。"
+                        pending_name = pending_call.function.name
+                        self._emit(
+                            "tool_error",
+                            {"name": pending_name, "error": pending_result},
+                        )
+                        pending_message = {
+                            "role": "tool",
+                            "tool_call_id": pending_call.id,
+                            "name": pending_name,
+                            "content": pending_result,
+                        }
+                        self.messages.append(pending_message)
+                        self._persist(pending_message)
+                    raise KeyboardInterrupt
 
-        answer = "本轮工具调用次数已达上限，已停止继续执行。"
+        answer = "本轮模型与工具交互轮数已达上限，已停止继续执行。"
         final_message = {"role": "assistant", "content": answer}
         self.messages.append(final_message)
         self._persist(final_message)

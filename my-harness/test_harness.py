@@ -293,6 +293,65 @@ class HarnessTests(unittest.TestCase):
             1,
         )
 
+    def test_preset_cannot_execute_registered_but_disabled_tool(self):
+        llm = ToolCallLLM("{}")
+        registry = ToolRegistry()
+        tool = SampleTool()
+        tool.execute = Mock(return_value="不应执行")
+        registry.register(tool)
+        loop = AgentLoop(llm, registry, [])
+
+        self.assertEqual(loop.run("执行工具"), "处理完成")
+        tool.execute.assert_not_called()
+        self.assertIn("未在当前预设中启用", loop.messages[-2]["content"])
+
+    def test_cancelled_tool_calls_leave_valid_history_for_next_turn(self):
+        class MultiCallLLM:
+            def __init__(self):
+                self.called = False
+
+            def chat(self, messages, tools):
+                if self.called:
+                    return SimpleNamespace(
+                        role="assistant", content="继续完成", tool_calls=None
+                    )
+                self.called = True
+                calls = [
+                    SimpleNamespace(
+                        id=f"call-{index}",
+                        function=SimpleNamespace(name="sample", arguments="{}"),
+                    )
+                    for index in range(2)
+                ]
+                return SimpleNamespace(
+                    role="assistant", content=None, tool_calls=calls
+                )
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = f"{directory}/session.jsonl"
+            registry = ToolRegistry()
+            tool = SampleTool()
+            tool.execute = Mock(side_effect=KeyboardInterrupt)
+            registry.register(tool)
+            loop = AgentLoop(
+                MultiCallLLM(), registry, [tool], session_path=path
+            )
+
+            with self.assertRaises(KeyboardInterrupt):
+                loop.run("执行工具")
+
+            tool_messages = [
+                message for message in loop.messages if message["role"] == "tool"
+            ]
+            self.assertEqual(
+                [message["tool_call_id"] for message in tool_messages],
+                ["call-0", "call-1"],
+            )
+            self.assertIn("未执行", tool_messages[1]["content"])
+
+            reloaded = AgentLoop(FinalLLM(), registry, [tool], session_path=path)
+            self.assertEqual(reloaded.run("继续"), "测试回答")
+
     def test_tui_history_and_help_commands(self):
         loop = SimpleNamespace(
             messages=[

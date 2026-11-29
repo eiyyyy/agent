@@ -43,10 +43,14 @@ my-harness/
     └── app.py               # 终端界面
 ```
 
-## 三、在阿里云 2G 服务器上运行（VSCode Remote SSH）
+## 三、在 8 GB 云服务器上运行（VSCode Remote SSH）
 
-### 1. 上传项目
-把 `my-harness` 整个目录传到服务器（VSCode 远程资源管理器拖入，或 `scp`）。
+### 1. 获取项目
+在服务器终端克隆 GitHub 仓库并进入项目目录：
+```bash
+git clone https://github.com/eiyyyy/agent.git
+cd agent/my-harness
+```
 
 ### 2. 建虚拟环境并装依赖
 ```bash
@@ -80,7 +84,7 @@ export SEARCH_BACKEND="multi"
 # 可选：会话 JSONL 文件（默认 agent 目录下的 .agent-session.jsonl）
 # export AGENT_SESSION_FILE="/path/to/session.jsonl"
 
-# 可选：限制一轮内最多连续调用工具的次数（默认 8）
+# 可选：限制一次用户请求中模型与工具之间的往返轮数（默认 8）
 # export AGENT_MAX_ROUNDS="8"
 ```
 
@@ -107,14 +111,14 @@ python main.py
 - [ ] 工具结果回填后，模型输出带依据的最终回答
 - [ ] 底部状态栏显示模型名 · 就绪 · 待处理 0
 
-## 五、2G 服务器注意事项
+## 五、8 GB 服务器运行说明
 
-- 依赖只装 `requirements.txt` 里的必需项，不要额外装 Web 框架。
+- 本项目是命令行应用，不需要额外安装 Web 框架；按 `requirements.txt` 安装依赖即可。
 - 搜索结果最多 5 条；multi 模式并发查询 DDGS 多引擎及已配置的 Tavily，
-  按 URL 去重、优先展示多个搜索源共同命中的结果，并标注来源。
-  单个搜索源失败时仍返回其他来源的结果和失败提示。
+  按 URL 去重、优先展示多个搜索源共同命中的结果并标注来源；每条融合摘要最多 1200 字符。
+  这些限制用于控制模型上下文长度和调用成本。单个搜索源失败时仍返回其他来源结果和失败提示。
 - LLM 客户端已设 30 秒超时；接口异常在 TUI 内打印，不会退出程序。
-- 若 `ddgs` 安装失败，可改装旧版：`pip install duckduckgo-search`，并按 `web_search.py` 内注释改 import。
+- Tavily 是可选搜索源，配置 `TAVILY_API_KEY` 后会与 DDGS 多引擎结果融合；不配置时仍可使用 DDGS 多引擎搜索。
 
 ## 六、可继续扩展（对应 dsh 的更多机制）
 
