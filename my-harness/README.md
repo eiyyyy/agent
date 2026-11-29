@@ -64,11 +64,18 @@ export DEEPSEEK_API_KEY="你的key"
 # 可选：模型名，默认 deepseek-chat
 export LLM_MODEL="deepseek-chat"
 
-# 可选：搜索后端，ddg（默认，免 Key）/ tavily
-export SEARCH_BACKEND="ddg"
-# 用 Tavily 时：
+# 可选：搜索模式，multi（默认，DDGS 多引擎聚合；配置 Tavily Key 后会同时搜索并融合）
+export SEARCH_BACKEND="multi"
+# 仅用 DuckDuckGo/DDGS 的多引擎结果：
+# export SEARCH_BACKEND="ddg"
+# 仅用 Tavily：
 # export SEARCH_BACKEND="tavily"
 # export TAVILY_API_KEY="你的tavily key"
+
+# 可选：指定 DDGS 单一后端；默认 multi 模式使用 DDGS 的 all 聚合
+# export DDG_BACKEND="brave"
+# 可选：搜索请求超时秒数，默认 12，范围 1–60
+# export SEARCH_TIMEOUT="12"
 
 # 可选：会话 JSONL 文件（默认 agent 目录下的 .agent-session.jsonl）
 # export AGENT_SESSION_FILE="/path/to/session.jsonl"
@@ -103,7 +110,9 @@ python main.py
 ## 五、2G 服务器注意事项
 
 - 依赖只装 `requirements.txt` 里的必需项，不要额外装 Web 框架。
-- 搜索结果固定 5 条、摘要限长，避免上下文撑爆内存。
+- 搜索结果最多 5 条；multi 模式并发查询 DDGS 多引擎及已配置的 Tavily，
+  按 URL 去重、优先展示多个搜索源共同命中的结果，并标注来源。
+  单个搜索源失败时仍返回其他来源的结果和失败提示。
 - LLM 客户端已设 30 秒超时；接口异常在 TUI 内打印，不会退出程序。
 - 若 `ddgs` 安装失败，可改装旧版：`pip install duckduckgo-search`，并按 `web_search.py` 内注释改 import。
 

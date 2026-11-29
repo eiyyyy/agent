@@ -1,6 +1,11 @@
 import os
+from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlsplit, urlunsplit
 
 from core.tool_base import Tool
+
+MAX_RESULTS = 5
+MAX_SNIPPET_CHARS = 1200
 
 
 def _format_rows(items, title_key, url_key, body_key):
@@ -11,17 +16,69 @@ def _format_rows(items, title_key, url_key, body_key):
     return "\n\n".join(rows)
 
 
-class WebSearchTool(Tool):
-    """联网搜索工具插件：默认 DuckDuckGo（免 Key），可切 Tavily。
+def _canonical_url(url: str) -> str:
+    parsed = urlsplit(url.strip())
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        return url.strip()
+    return urlunsplit(
+        (parsed.scheme.lower(), parsed.netloc.lower(), parsed.path, parsed.query, "")
+    )
 
-    国内服务器访问海外搜索站常超时，因此 DuckDuckGo 侧会按 DDG_BACKEND
-    逐个尝试；全部失败时把错误作为工具结果返回，由模型自行决定
-    换关键词重试或如实说明，而不是中断整轮对话。
-    """
+
+def _format_merged_rows(result_sets) -> str:
+    merged = {}
+    for source, items in result_sets:
+        for rank, item in enumerate(items):
+            url = (item.get("href") or item.get("url") or "").strip()
+            if not url:
+                continue
+            key = _canonical_url(url)
+            entry = merged.get(key)
+            if entry is None:
+                entry = {
+                    "title": item.get("title", ""),
+                    "url": url,
+                    "snippets": [],
+                    "sources": [],
+                    "rank": rank,
+                    "order": len(merged),
+                }
+                merged[key] = entry
+            else:
+                entry["rank"] = min(entry["rank"], rank)
+
+            title = item.get("title", "")
+            if len(title) > len(entry["title"]):
+                entry["title"] = title
+            if source not in entry["sources"]:
+                entry["sources"].append(source)
+
+            snippet = (item.get("body") or item.get("content") or "").strip()
+            if snippet and snippet not in entry["snippets"]:
+                entry["snippets"].append(snippet)
+
+    ordered = sorted(
+        merged.values(),
+        key=lambda item: (-len(item["sources"]), item["rank"], item["order"]),
+    )
+    rows = []
+    for item in ordered[:MAX_RESULTS]:
+        snippet = " / ".join(item["snippets"])[:MAX_SNIPPET_CHARS]
+        rows.append(
+            f"- {item['title'] or '(无标题)'}\n"
+            f"  {item['url']}\n"
+            f"  来源：{'、'.join(item['sources'])}\n"
+            f"  {snippet}"
+        )
+    return "\n\n".join(rows)
+
+
+class WebSearchTool(Tool):
+    """联网搜索工具：支持 DuckDuckGo 多引擎聚合及 Tavily 融合。"""
 
     name = "web-search"
     description = (
-        "联网搜索公开网页，返回标题、链接和摘要。"
+        "联网搜索公开网页，返回多搜索源合并、去重后的标题、链接和摘要。"
         "涉及实时信息、新闻、人物或网络梗解释时使用。"
     )
     parameters = {
@@ -33,29 +90,44 @@ class WebSearchTool(Tool):
     }
 
     def is_error_result(self, result: str) -> bool:
-        return result.startswith(("搜索关键词为空。", "搜索失败："))
+        return result.startswith(
+            ("搜索关键词为空。", "搜索配置错误：", "搜索失败：")
+        )
 
     def execute(self, args: dict) -> str:
-        query = (args.get("query") or "").strip()
-        if not query:
+        query = args.get("query")
+        if not isinstance(query, str) or not query.strip():
             return "搜索关键词为空。"
 
-        backend = os.getenv("SEARCH_BACKEND", "ddg").lower()
+        backend = os.getenv("SEARCH_BACKEND", "multi").strip().lower()
         try:
+            if backend == "ddg":
+                return self._ddg(query.strip())
             if backend == "tavily":
-                return self._tavily(query)
-            return self._ddg(query)
+                return self._tavily(query.strip())
+            if backend == "multi":
+                return self._multi(query.strip())
+            return "搜索配置错误：SEARCH_BACKEND 仅支持 multi、ddg 或 tavily。"
         except Exception as exc:
             return (
                 f"搜索失败：{type(exc).__name__}: {exc}。"
                 "该搜索站可能不可达，请换关键词重试，或告知用户搜索不可用。"
             )
 
-    def _ddg(self, query: str) -> str:
-        # 新版包名 ddgs；若装的是旧版 duckduckgo-search，改回此 import
+    @staticmethod
+    def _timeout() -> int:
+        timeout = int(os.getenv("SEARCH_TIMEOUT", "12"))
+        if not 1 <= timeout <= 60:
+            raise ValueError("SEARCH_TIMEOUT 必须在 1 到 60 秒之间。")
+        return timeout
+
+    def _ddg_rows(self, query: str, backend: str):
         from ddgs import DDGS
 
-        timeout = int(os.getenv("SEARCH_TIMEOUT", "12"))
+        with DDGS(timeout=self._timeout()) as ddgs:
+            return ddgs.text(query, max_results=MAX_RESULTS, backend=backend)
+
+    def _ddg(self, query: str) -> str:
         preferred = os.getenv("DDG_BACKEND", "").strip()
         candidates = [preferred] if preferred else [
             "duckduckgo",
@@ -68,8 +140,7 @@ class WebSearchTool(Tool):
         errors = []
         for name in candidates:
             try:
-                with DDGS(timeout=timeout) as ddgs:
-                    rows = ddgs.text(query, max_results=5, backend=name)
+                rows = self._ddg_rows(query, name)
                 if rows:
                     return _format_rows(rows, "title", "href", "body")
                 errors.append(f"{name}: 无结果")
@@ -78,9 +149,51 @@ class WebSearchTool(Tool):
 
         raise RuntimeError("所有搜索后端均失败（" + "；".join(errors) + "）")
 
-    def _tavily(self, query: str) -> str:
+    def _tavily_rows(self, query: str):
         from tavily import TavilyClient
 
-        client = TavilyClient(api_key=os.getenv("TAVILY_API_KEY", ""))
-        data = client.search(query=query, max_results=5)
-        return _format_rows(data.get("results", []), "title", "url", "content")
+        api_key = os.getenv("TAVILY_API_KEY", "").strip()
+        if not api_key:
+            raise ValueError("使用 Tavily 需要设置 TAVILY_API_KEY。")
+        client = TavilyClient(api_key=api_key)
+        data = client.search(
+            query=query,
+            max_results=MAX_RESULTS,
+            timeout=self._timeout(),
+        )
+        return data.get("results", [])
+
+    def _tavily(self, query: str) -> str:
+        rows = self._tavily_rows(query)
+        return _format_rows(rows, "title", "url", "content")
+
+    def _multi(self, query: str) -> str:
+        ddg_backend = os.getenv("DDG_BACKEND", "").strip() or "all"
+        providers = [("DDGS 多引擎", lambda: self._ddg_rows(query, ddg_backend))]
+        if os.getenv("TAVILY_API_KEY", "").strip():
+            providers.append(("Tavily", lambda: self._tavily_rows(query)))
+
+        results = []
+        errors = []
+        with ThreadPoolExecutor(max_workers=len(providers)) as executor:
+            futures = [
+                (name, executor.submit(search))
+                for name, search in providers
+            ]
+            for name, future in futures:
+                try:
+                    rows = future.result()
+                except Exception as exc:
+                    errors.append(f"{name}: {type(exc).__name__}")
+                else:
+                    results.append((name, rows or []))
+
+        if not results and errors:
+            raise RuntimeError("所有搜索后端均失败（" + "；".join(errors) + "）")
+
+        output = _format_merged_rows(results)
+        if not output:
+            output = "没有找到搜索结果。"
+        if errors:
+            output += "\n\n部分搜索后端失败：" + "；".join(errors)
+        return output

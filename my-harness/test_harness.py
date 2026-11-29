@@ -16,6 +16,7 @@ from tools.web_fetch import (
     _PublicRedirectHandler,
     _TextExtractor,
 )
+from tools.web_search import WebSearchTool
 from tui.app import TuiApp
 
 
@@ -52,6 +53,103 @@ class SampleTool(Tool):
 
 
 class HarnessTests(unittest.TestCase):
+    def test_web_search_fuses_and_deduplicates_backend_results(self):
+        tool = WebSearchTool()
+        ddg_rows = [
+            {
+                "title": "Shared result",
+                "href": "https://example.test/shared#section",
+                "body": "DDGS summary",
+            },
+            {
+                "title": "DDGS-only result",
+                "href": "https://example.test/ddgs",
+                "body": "Another summary",
+            },
+        ]
+        tavily_rows = [
+            {
+                "title": "Shared result from Tavily",
+                "url": "https://example.test/shared",
+                "content": "Tavily summary",
+            },
+            {
+                "title": "Tavily-only result",
+                "url": "https://example.test/tavily",
+                "content": "Third summary",
+            },
+        ]
+        with patch.dict(
+            os.environ,
+            {"SEARCH_BACKEND": "multi", "TAVILY_API_KEY": "test-key"},
+            clear=True,
+        ), patch.object(tool, "_ddg_rows", return_value=ddg_rows), patch.object(
+            tool, "_tavily_rows", return_value=tavily_rows
+        ):
+            result = tool.execute({"query": "example"})
+
+        self.assertIn("来源：DDGS 多引擎、Tavily", result)
+        self.assertIn("DDGS summary / Tavily summary", result)
+        self.assertEqual(result.count("https://example.test/shared#section"), 1)
+        self.assertIn("https://example.test/ddgs", result)
+        self.assertIn("https://example.test/tavily", result)
+
+    def test_web_search_returns_partial_results_when_a_backend_fails(self):
+        tool = WebSearchTool()
+        with patch.dict(
+            os.environ,
+            {"SEARCH_BACKEND": "multi", "TAVILY_API_KEY": "test-key"},
+            clear=True,
+        ), patch.object(
+            tool,
+            "_ddg_rows",
+            return_value=[
+                {
+                    "title": "Available result",
+                    "href": "https://example.test/available",
+                    "body": "Usable summary",
+                }
+            ],
+        ), patch.object(
+            tool, "_tavily_rows", side_effect=TimeoutError()
+        ):
+            result = tool.execute({"query": "example"})
+
+        self.assertIn("https://example.test/available", result)
+        self.assertIn("部分搜索后端失败：Tavily: TimeoutError", result)
+        self.assertFalse(tool.is_error_result(result))
+
+    def test_web_search_uses_all_ddgs_engines_by_default_without_tavily_key(self):
+        tool = WebSearchTool()
+        with patch.dict(
+            os.environ,
+            {"SEARCH_BACKEND": "multi"},
+            clear=True,
+        ), patch.object(
+            tool,
+            "_ddg_rows",
+            return_value=[
+                {
+                    "title": "Result",
+                    "href": "https://example.test/result",
+                    "body": "Summary",
+                }
+            ],
+        ) as ddg_rows, patch.object(tool, "_tavily_rows") as tavily_rows:
+            result = tool.execute({"query": "example"})
+
+        ddg_rows.assert_called_once_with("example", "all")
+        tavily_rows.assert_not_called()
+        self.assertIn("https://example.test/result", result)
+
+    def test_web_search_rejects_unknown_backend_configuration(self):
+        tool = WebSearchTool()
+        with patch.dict(os.environ, {"SEARCH_BACKEND": "unknown"}):
+            result = tool.execute({"query": "example"})
+
+        self.assertIn("SEARCH_BACKEND 仅支持 multi、ddg 或 tavily", result)
+        self.assertTrue(tool.is_error_result(result))
+
     def test_web_fetch_extracts_visible_text(self):
         parser = _TextExtractor()
         parser.feed(
