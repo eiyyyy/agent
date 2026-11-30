@@ -11,6 +11,7 @@ sys.path.insert(0, str(ROOT))
 from core.registry import ToolRegistry
 from core.agent_loop import AgentLoop
 from tools.web_search import WebSearchTool
+from tools.web_image_search import WebImageSearchTool
 from tools.web_fetch import WebFetchTool
 from llm.client import LLMClient
 from tui.app import TuiApp
@@ -31,6 +32,7 @@ def main() -> None:
     # 1. 注册工具插件
     registry = ToolRegistry()
     registry.register(WebSearchTool())
+    registry.register(WebImageSearchTool())
     registry.register(WebFetchTool())
 
     # 2. 按预设装配本会话工具集（对应 dsh preset 挂载子插件）

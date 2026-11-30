@@ -6,6 +6,7 @@ from typing import Callable, List, Optional
 
 from core.registry import ToolRegistry
 from core.tool_base import Tool
+from tools.web_search import requires_current_data
 
 # 事件回调：把工具调用/完成事件抛给 TUI 渲染
 EventCallback = Callable[[str, dict], None]
@@ -16,6 +17,15 @@ class AgentLoop:
 
     SYSTEM_PROMPT = (
         "你是一个终端助手。需要实时或公开信息时，优先调用 web-search 工具；"
+        "涉及近期新闻、热搜或网络热梗时，搜索词应尽量具体，并使用新闻主题和近期时间范围；"
+        "涉及粉丝数、价格、排名、播放量等动态数值时，必须查最近 24 小时结果，"
+        "优先官方来源并注明发布时间；没有足够新且可核实的来源时，明确说无法确认，"
+        "不得用旧统计冒充当前数据；询问 Bilibili 粉丝数时，找到账号 UID 后用 web-fetch "
+        "读取主页对应的官方实时统计，不要用旧媒体文章替代；"
+        "用户索要照片、图片或表情包时，使用 web-image-search，返回搜索到的图片直链和来源页，"
+        "只能复述工具实际返回的图片链接，不能补造链接或声称已视觉识别图片；"
+        "搜索词保留用户给出的具体名称，不能擅自泛化成相似类别；"
+        "需要核对图片链接时可调用 web-fetch。"
         "回答基于搜索结果，注明来源要点。没有需要查的内容时直接回答。"
     )
 
@@ -116,6 +126,8 @@ class AgentLoop:
     def run(self, user_input: str) -> str:
         self.messages.append({"role": "user", "content": user_input})
         self._persist(self.messages[-1])
+        turn_messages = [self.messages[-1]]
+        current_data_turn = requires_current_data(user_input)
         schemas = self.registry.schemas(self.tools)
         enabled_tools = {tool.name: tool for tool in self.tools}
         try:
@@ -123,16 +135,23 @@ class AgentLoop:
         except ValueError as exc:
             raise RuntimeError("AGENT_MAX_ROUNDS 必须是整数。") from exc
         max_rounds = max(1, max_rounds)
+        image_search_result = None
 
         for _ in range(max_rounds):
-            msg = self.llm.chat(self.messages, schemas)
+            active_messages = (
+                [self.messages[0], *turn_messages]
+                if current_data_turn
+                else self.messages
+            )
+            msg = self.llm.chat(active_messages, schemas)
             message = self._message_to_dict(msg)
             self.messages.append(message)
+            turn_messages.append(message)
             self._persist(message)
 
             # 模型不再调用工具，本轮结束，文本即最终回复
             if not msg.tool_calls:
-                answer = msg.content or "（无内容回复）"
+                answer = message["content"] or "（无内容回复）"
                 return answer
 
             for call_index, call in enumerate(msg.tool_calls):
@@ -155,7 +174,12 @@ class AgentLoop:
                         self._emit("tool_error", {"name": name, "error": result})
                     else:
                         try:
-                            result = tool.execute(args)
+                            tool_args = args
+                            if name == "web-image-search":
+                                tool_args = {**args, "_relevance_query": user_input}
+                            elif name == "web-search":
+                                tool_args = {**args, "_freshness_query": user_input}
+                            result = tool.execute(tool_args)
                         except KeyboardInterrupt:
                             result = "工具执行已被用户取消。"
                             cancelled = True
@@ -171,6 +195,12 @@ class AgentLoop:
                     elapsed = int((time.time() - t0) * 1000)
                     self._emit("tool_result", {"name": name, "elapsed_ms": elapsed})
 
+                if name == "web-image-search":
+                    if result.startswith("图片搜索结果（"):
+                        image_search_result = result
+                    elif image_search_result is None:
+                        image_search_result = result
+
                 # 工具结果回填进历史，供下一轮模型读取
                 tool_message = {
                     "role": "tool",
@@ -179,6 +209,7 @@ class AgentLoop:
                     "content": result,
                 }
                 self.messages.append(tool_message)
+                turn_messages.append(tool_message)
                 self._persist(tool_message)
                 if cancelled:
                     for pending_call in msg.tool_calls[call_index + 1 :]:
@@ -195,8 +226,19 @@ class AgentLoop:
                             "content": pending_result,
                         }
                         self.messages.append(pending_message)
+                        turn_messages.append(pending_message)
                         self._persist(pending_message)
                     raise KeyboardInterrupt
+
+            if image_search_result is not None:
+                final_message = {
+                    "role": "assistant",
+                    "content": image_search_result,
+                }
+                self.messages.append(final_message)
+                turn_messages.append(final_message)
+                self._persist(final_message)
+                return image_search_result
 
         answer = "本轮模型与工具交互轮数已达上限，已停止继续执行。"
         final_message = {"role": "assistant", "content": answer}

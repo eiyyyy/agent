@@ -1,10 +1,13 @@
 import html
 import http.client
 import ipaddress
+import json
 import os
+import re
 import socket
+from datetime import datetime, timezone
 from html.parser import HTMLParser
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urljoin, urlsplit
 from urllib.request import (
     HTTPRedirectHandler,
     HTTPHandler,
@@ -17,6 +20,7 @@ from urllib.request import (
 from core.tool_base import Tool
 
 MAX_RESPONSE_BYTES = 512 * 1024
+MAX_EXTRACTED_IMAGE_LINKS = 8
 
 
 def _validate_public_url(url: str) -> list[str]:
@@ -120,8 +124,20 @@ class _TextExtractor(HTMLParser):
         self.hidden_depth = 0
         self.title_parts: list[str] = []
         self.in_title = False
+        self.image_links: list[tuple[str, str]] = []
 
     def handle_starttag(self, tag: str, attrs) -> None:
+        if tag == "img":
+            attributes = dict(attrs)
+            src = (
+                attributes.get("src")
+                or attributes.get("data-src")
+                or attributes.get("data-original")
+            )
+            if src:
+                self.image_links.append(
+                    (html.unescape(src), html.unescape(attributes.get("alt", "")))
+                )
         if tag in {"script", "style", "svg", "noscript"}:
             self.hidden_depth += 1
         if tag == "title":
@@ -145,11 +161,105 @@ class _TextExtractor(HTMLParser):
             self.parts.append(text)
 
 
+def _format_image_links(page_url: str, image_links: list[tuple[str, str]]) -> str:
+    rows = []
+    for src, alt in image_links:
+        try:
+            image_url = urljoin(page_url, src)
+            parsed = urlsplit(image_url)
+        except ValueError:
+            continue
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.username
+            or parsed.password
+        ):
+            continue
+        label = f"（{alt}）" if alt else ""
+        rows.append(f"- {label} {image_url}")
+        if len(rows) == MAX_EXTRACTED_IMAGE_LINKS:
+            break
+    if not rows:
+        return ""
+    return "图片链接：\n" + "\n".join(rows)
+
+
+def _bilibili_profile_uid(url: str) -> str | None:
+    parsed = urlsplit(url)
+    if parsed.hostname and parsed.hostname.lower() == "space.bilibili.com":
+        match = re.fullmatch(r"/(\d+)/?", parsed.path)
+        if match:
+            return match.group(1)
+    return None
+
+
+def _fetch_bilibili_stats(uid: str, timeout: int) -> str:
+    api_url = "https://api.bilibili.com/x/relation/stat?" + urlencode(
+        {"vmid": uid}
+    )
+    try:
+        _validate_public_url(api_url)
+        request = Request(
+            api_url,
+            headers={
+                "Accept": "application/json",
+                "Referer": "https://www.bilibili.com/",
+                "User-Agent": "Mozilla/5.0 my-harness-web-fetch",
+            },
+        )
+        opener = build_opener(
+            ProxyHandler({}),
+            _PublicRedirectHandler(),
+            _PinnedHTTPHandler(),
+            _PinnedHTTPSHandler(),
+        )
+        with opener.open(request, timeout=timeout) as response:
+            raw = response.read(64 * 1024 + 1)
+    except Exception as exc:
+        return f"网页读取失败：B站官方统计接口 {type(exc).__name__}: {exc}"
+
+    if len(raw) > 64 * 1024:
+        return "网页读取失败：B站官方统计接口响应超过读取上限。"
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        return f"网页读取失败：B站官方统计接口返回了无效 JSON：{exc}"
+    if not isinstance(data, dict):
+        return "网页读取失败：B站官方统计接口返回的 JSON 不是对象。"
+    if data.get("code") != 0 or not isinstance(data.get("data"), dict):
+        return (
+            "网页读取失败：B站官方统计接口返回错误，"
+            f"code={data.get('code')}，message={data.get('message', '未知错误')}。"
+        )
+    account = data["data"]
+    followers = account.get("follower")
+    if (
+        str(account.get("mid")) != uid
+        or not isinstance(followers, int)
+        or isinstance(followers, bool)
+    ):
+        return "网页读取失败：B站官方统计接口缺少匹配的 UID 或粉丝数。"
+
+    profile_url = f"https://space.bilibili.com/{uid}"
+    return (
+        f"B站账号 UID {uid} 当前粉丝数：{followers:,}（{followers / 10000:.2f} 万）。\n"
+        "数据来源：Bilibili 官方关系统计接口。\n"
+        f"查询时间：{datetime.now(timezone.utc).isoformat()}。\n"
+        f"主页链接：{profile_url}\n"
+        "请根据主页名称确认 UID 与目标账号一致。"
+    )
+
+
 class WebFetchTool(Tool):
-    """读取公开网页正文，供模型在搜索后补充引用依据。"""
+    """读取公开网页、检查图片链接，或读取 Bilibili 公开账号统计。"""
 
     name = "web-fetch"
-    description = "读取一个公开 HTTP(S) 网页，并返回纯文本标题和正文摘要。"
+    description = (
+        "读取公开 HTTP(S) 网页，提取标题、正文和图片链接；"
+        "也可检查图片直链是否可访问并读取其媒体类型和大小。"
+        "读取 Bilibili 用户主页时优先返回官方接口的当前粉丝数。"
+    )
     parameters = {
         "type": "object",
         "properties": {
@@ -157,6 +267,10 @@ class WebFetchTool(Tool):
             "max_chars": {
                 "type": "integer",
                 "description": "正文最大字符数，默认 12000",
+            },
+            "check_only": {
+                "type": "boolean",
+                "description": "仅检查链接是否可访问及媒体类型，不读取完整图片内容",
             },
         },
         "required": ["url"],
@@ -170,6 +284,7 @@ class WebFetchTool(Tool):
                 "参数错误：",
                 "配置错误：",
                 "不支持的内容类型：",
+                "图片链接不可用：",
                 "网页读取失败：",
             )
         )
@@ -189,6 +304,9 @@ class WebFetchTool(Tool):
         except (TypeError, ValueError):
             return "参数错误：max_chars 必须是整数。"
         max_chars = min(max(1000, max_chars), 50000)
+        check_only = args.get("check_only", False)
+        if not isinstance(check_only, bool):
+            return "参数错误：check_only 必须是布尔值。"
         try:
             timeout = int(os.getenv("WEB_FETCH_TIMEOUT", "12"))
         except ValueError:
@@ -196,10 +314,14 @@ class WebFetchTool(Tool):
         if not 1 <= timeout <= 60:
             return "配置错误：WEB_FETCH_TIMEOUT 必须在 1 到 60 秒之间。"
 
-        request = Request(
-            url,
-            headers={"User-Agent": "Mozilla/5.0 my-harness-web-fetch"},
-        )
+        bilibili_uid = _bilibili_profile_uid(url)
+        if bilibili_uid:
+            return _fetch_bilibili_stats(bilibili_uid, timeout)
+
+        headers = {"User-Agent": "Mozilla/5.0 my-harness-web-fetch"}
+        if check_only:
+            headers["Range"] = "bytes=0-0"
+        request = Request(url, headers=headers)
         try:
             opener = build_opener(
                 ProxyHandler({}),
@@ -209,6 +331,25 @@ class WebFetchTool(Tool):
             )
             with opener.open(request, timeout=timeout) as response:
                 content_type = response.headers.get_content_type()
+                if content_type.startswith("image/"):
+                    if check_only:
+                        if not response.read(1):
+                            return "图片链接不可用：服务器返回空图片内容。"
+                        return (
+                            f"图片链接可访问。\nURL：{url}\n"
+                            f"媒体类型：{content_type}"
+                        )
+                    raw = response.read(MAX_RESPONSE_BYTES + 1)
+                    size_note = (
+                        f"至少 {MAX_RESPONSE_BYTES} 字节（达到读取上限）"
+                        if len(raw) > MAX_RESPONSE_BYTES
+                        else f"{len(raw)} 字节"
+                    )
+                    return (
+                        f"图片资源可访问。\nURL：{url}\n"
+                        f"媒体类型：{content_type}\n读取数据：{size_note}\n"
+                        "说明：当前工具仅验证链接并读取媒体信息，不进行视觉内容识别。"
+                    )
                 if content_type not in {"text/html", "application/xhtml+xml"}:
                     return f"不支持的内容类型：{content_type}"
                 charset = response.headers.get_content_charset() or "utf-8"
@@ -226,12 +367,17 @@ class WebFetchTool(Tool):
         title = " ".join("".join(parser.title_parts).split()) or "(无标题)"
         if len(raw) > MAX_RESPONSE_BYTES:
             text = text[:max_chars].rstrip()
-            return (
+            output = (
                 f"标题：{title}\nURL：{url}\n正文：\n{text}\n"
                 "（网页体积超过读取上限，仅处理前 512 KiB）"
             )
+            image_links = _format_image_links(url, parser.image_links)
+            return output + (f"\n{image_links}" if image_links else "")
         if len(text) > max_chars:
             text = text[:max_chars].rstrip() + "..."
+        image_links = _format_image_links(url, parser.image_links)
         if text:
-            return f"标题：{title}\nURL：{url}\n正文：\n{text}"
-        return f"标题：{title}\nURL：{url}\n正文：（无可读文本）"
+            output = f"标题：{title}\nURL：{url}\n正文：\n{text}"
+        else:
+            output = f"标题：{title}\nURL：{url}\n正文：（无可读文本）"
+        return output + (f"\n{image_links}" if image_links else "")

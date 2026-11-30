@@ -7,7 +7,7 @@ presets:
   standard:
     name: 标准模式
     description: 带联网搜索和网页读取的通用助手
-    plugins: [web-search, web-fetch]
+    plugins: [web-search, web-image-search, web-fetch]
 
   offline:
     name: 离线模式
