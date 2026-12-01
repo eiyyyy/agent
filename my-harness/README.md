@@ -1,6 +1,6 @@
-# 复刻 dsh 插件机制的最小 Agent Harness（TUI + 网页工具）
+# OpenAI 兼容协议的最小 Agent Harness（TUI + 网页工具）
 
-本项目对照 DeepSeek Harness（dsh）的「一切皆插件」思路，用 Python 实现一个最小可运行版本：
+本项目借鉴 DeepSeek Harness（dsh）的「一切皆插件」思路，用 Python 实现一个最小可运行版本：
 预设（preset）装配工具插件 → Agent 循环调用 LLM → 按需搜索或读取网页 → 回填结果 → 输出最终回复。
 
 ## 一、dsh 原理对照（先读懂，再看代码）
@@ -13,7 +13,7 @@
 | 会话按预设挂载子插件 | `main.py` 里 `registry.for_preset(...)` | 启动时按选中的预设装配本会话工具集 |
 | agent-loop | `core/agent_loop.py` 的 `AgentLoop` | 模型请求 → 工具调用 → 结果回填 → 再请求 |
 | tool seam / 执行流水线 | `tools/web_search.py` | 工具暴露 schema 给模型，`execute` 执行 |
-| 模型适配器 | `llm/client.py` | OpenAI 兼容协议接 DeepSeek |
+| 模型适配器 | `llm/client.py` | OpenAI 兼容协议，可接 DeepSeek 或兼容服务 |
 | TUI | `tui/app.py` | 输入框、工具轨迹、最终回复、状态栏 |
 
 ### preset 管理的关键机制（dsh 源码要点）
@@ -38,7 +38,7 @@ my-harness/
 │   ├── web_image_search.py  # web-image-search 图片搜索插件
 │   └── web_fetch.py         # web-fetch 工具插件
 ├── llm/
-│   └── client.py            # DeepSeek 客户端
+│   └── client.py            # OpenAI 兼容协议客户端
 ├── test_harness.py          # Agent Harness 功能测试
 └── tui/
     └── app.py               # 终端界面
@@ -65,6 +65,9 @@ pip install -r requirements.txt
 ```bash
 # 必填：DeepSeek API Key（https://platform.deepseek.com 申请）
 export DEEPSEEK_API_KEY="你的key"
+
+# 可选：兼容 OpenAI 协议的 API 地址，默认 https://api.deepseek.com
+export LLM_BASE_URL="https://api.deepseek.com"
 
 # 可选：模型名，默认 deepseek-chat
 export LLM_MODEL="deepseek-chat"
@@ -95,6 +98,9 @@ cd /root/agent/my-harness
 .venv/bin/python main.py
 ```
 
+当前启动使用 `presets.yaml` 的 `default: standard`；配置中还提供不挂载任何联网工具的 `offline` 预设，
+切换时可将 `default` 修改为 `offline`，或在代码中按预设名装配。
+
 注意：仓库根目录 `/root/agent/main.py` 是另一份 core 示例入口，不是这个 TUI Harness；
 请从 `my-harness/` 目录启动。若旧会话曾让模型误以为没有图片搜索能力，启动后执行 `/clear`，
 或先设置新的会话文件（例如 `export AGENT_SESSION_FILE=/tmp/agent-image-test.jsonl`）再重启。
@@ -110,6 +116,8 @@ cd /root/agent/my-harness
 - 返回前会用 HTTP Range 请求检查图片直链是否可访问、媒体类型是否为图片，并过滤失败结果；网站仍可能要求登录/来源页或在浏览器中实施防盗链，因此检查通过也不等于任意客户端都可打开。
 - 若图片搜索源都暂时不可用，工具会返回 Bing 图片搜索页作为备用；这是搜索页而非已验证的图片直链。
 - `web-fetch` 可提取公开网页正文及其中的图片链接，也可检查图片直链是否可访问并读取媒体类型；它不会进行视觉识别。
+- `web-fetch` 支持传入 `max_chars`（实际限制为 1000–50000，默认 12000）控制正文长度；超过读取上限时会截断并注明。
+- 抓取 `space.bilibili.com/<数字UID>` 时，工具会改用 Bilibili 官方关系统计接口读取粉丝数等公开统计，便于获取实时数据。
 - `web-fetch` 仅接受 HTTP(S)，拒绝解析到本机/内网地址的主机及指向这些地址的重定向。
 - 网页/图片读取默认超时 12 秒、最多读取 512 KiB；`WEB_FETCH_TIMEOUT` 可设为 1–60 秒。
 
