@@ -4,3 +4,5 @@ tavily-python>=0.5
 prompt_toolkit>=3.0
 rich>=13.0
 pyyaml>=6.0
+jieba>=0.42.1
+rapidocr-onnxruntime>=1.3

@@ -1,0 +1,13 @@
+# 搜索关键词/词典数据：改这里即可，不需要改 Python 代码。
+current_data_terms:
+  [粉丝, 关注数, 订阅数, 订阅量, 当前价格, 现价, 股价, 汇率, 市值,
+   播放量, 观看人数, 在线人数, 票房, 当前排名, 最新排名]
+historical_terms: [历史, 去年, 前年, 当年, 过去一年]
+meme_search_terms: [网络用语, 网络梗, 热梗, 梗图, 流行语, 迷因, meme, slang]
+# 可选：为特定梗词配置扩展搜索词（示例：术语: [[关联实体], [关联说法]]）。
+# 默认留空，按问句中的原词和通用网络语境搜索，不写死具体人物/梗。
+meme_associations: {}
+# Bing 结果里要过滤的词典/翻译站。
+dictionary_hosts:
+  [iciba.com, dictionary.cambridge.org, dict.cn, eudic.net, godic.net,
+   koolearn.com, cuteslator.com, dictionary.net, "bing.com/dict"]

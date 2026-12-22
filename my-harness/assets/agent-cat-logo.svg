@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-labelledby="title">
+  <title id="title">🐱 Agent Harness</title>
+  <defs>
+    <linearGradient id="fur" x1="66" y1="35" x2="183" y2="224" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#ffe66d"/>
+      <stop offset="1" stop-color="#ffad32"/>
+    </linearGradient>
+    <linearGradient id="muzzle" x1="104" y1="145" x2="151" y2="197" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#fff9e9"/>
+      <stop offset="1" stop-color="#ffe9c2"/>
+    </linearGradient>
+    <filter id="shadow" x="14" y="12" width="228" height="236" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="3"/>
+      <feOffset dy="3"/>
+      <feComponentTransfer>
+        <feFuncA type="linear" slope=".18"/>
+      </feComponentTransfer>
+      <feMerge>
+        <feMergeNode/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+  <g filter="url(#shadow)" stroke="#d88826" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M48 91 37 29q-2-11 8-5l55 36a88 88 0 0 1 56 0l55-36q10-6 8 5l-11 62a92 92 0 0 1 25 62c0 51-40 83-105 83S23 204 23 153a92 92 0 0 1 25-62Z" fill="url(#fur)" stroke-width="5"/>
+    <path d="m51 37 35 23-26 20-9-43Zm154 0-35 23 26 20 9-43Z" fill="#ffb5a9" stroke="#ed8b72" stroke-width="3"/>
+    <path d="M75 112q16-14 32 0-1 24-16 25-15-1-16-25Zm74 0q16-14 32 0-1 24-16 25-15-1-16-25Z" fill="#382b24" stroke="none"/>
+    <ellipse cx="88" cy="118" rx="4" ry="6" fill="#fff" stroke="none"/>
+    <ellipse cx="162" cy="118" rx="4" ry="6" fill="#fff" stroke="none"/>
+    <path d="M74 163q23-21 54-3 31-18 54 3-5 30-54 30t-54-30Z" fill="url(#muzzle)" stroke="#edc58b" stroke-width="2.5"/>
+    <path d="m119 151 9-7 9 7-9 9-9-9Z" fill="#ef7184" stroke="#d65367" stroke-width="2"/>
+    <path d="M128 160v10m0 0q-10 12-21 2m21-2q10 12 21 2" fill="none" stroke="#714632" stroke-width="4"/>
+    <path d="m79 159-37-9m38 24-38 2m135-17 37-9m-38 24 38 2" fill="none" stroke="#9d683d" stroke-width="3"/>
+  </g>
+  <ellipse cx="65" cy="164" rx="10" ry="5" fill="#f28f75" opacity=".34"/>
+  <ellipse cx="191" cy="164" rx="10" ry="5" fill="#f28f75" opacity=".34"/>
+</svg>

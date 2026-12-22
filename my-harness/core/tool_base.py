@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from typing import Callable, Optional
 
 
 class Tool(ABC):
@@ -7,6 +8,16 @@ class Tool(ABC):
     name: str
     description: str
     parameters: dict
+
+    def set_event_callback(
+        self, callback: Optional[Callable[[str, dict], None]]
+    ) -> None:
+        self._event_callback = callback
+
+    def emit_event(self, event: str, payload: dict) -> None:
+        callback = getattr(self, "_event_callback", None)
+        if callback:
+            callback(event, payload)
 
     @abstractmethod
     def execute(self, args: dict) -> str:

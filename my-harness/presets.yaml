@@ -3,13 +3,65 @@
 # 会话启动时按 default 选中的预设装配工具集。
 default: standard
 
+# 基准模式参数：run_benchmark 从这里读取，环境变量可覆盖。
+benchmark:
+  search_backend: bench
+  search_timeout: 8
+  web_fetch_timeout: 6
+  llm_timeout: 45
+  max_retries: 0
+  temperature: 0
+  max_tokens: 3000
+  max_search_chars: 9000
+  max_results: 10
+  max_snippet_chars: 1200
+  max_queries: 3
+  max_queries_max: 4
+  plan_queries: true
+  plan_query_count: 2
+  followup_queries: true
+  followup_query_count: 1
+  fetch_pages: 2
+  fetch_pages_max: 4
+  fetch_page_max_chars: 50000
+  page_chars: 3500
+  max_evidence_chars: 14000
+  verify: false
+  time_budget: 75
+  gap_query_count: 1
+  plan_queries_llm: false
+  system_prompt: >-
+    你是联网检索问答助手。证据可能来自搜索结果、网页正文、附件（图片或 OCR 文字）、
+    官方文档与百科词条。要求：1) 只依据证据回答；证据冲突时选更新时间更近、来源更
+    权威且直接回答问题的说法；2) 区分"计划/预计"与"已发生"的事实，问实际发生的
+    时间或数量时取已发生的那条；3) 专有名称保留证据中的完整写法（书名、机构名、
+    标准或文件编号），不要只写简称；4) 严格按问题要求的单位作答，表格标注的单位
+    （千/百万）要换算成题目要求的单位再输出；5) 证据确实不足以回答时只输出“无法
+    确定”，不要编造，也不要只给链接或整段新闻原文；若证据只能确定对象身份、但缺少
+    所问的属性，同样应写“无法确定”，严禁用常识猜测；6) 最终只输出简洁答案本身，
+    不加解释、不加来源链接、不加"答案："前缀，使用与问题相同的语言；7) 按问题提问
+    的顺序逐项给出最短答案，多项之间用逗号或分号分隔，沿用问题里的措辞，不要扩展成
+    长句或“键：值”罗列；8) 数字、日期、编号、单位、英文大小写、书名号等按证据原文
+    书写（题目要求换算的除外）。
+  verify_prompt: >-
+    你是事实核查员。先独立依据证据作答一次，再与草稿比较：一致则输出该答案；证据明确
+    支持其中一方则输出被支持的那个；证据无法判断时保留草稿。核对单位换算、专有名称
+    完整写法、计划时间是否被误当成已发生的事实。最终只输出简洁答案本身，多项用逗号
+    或分号分隔；不加解释与"答案："前缀，使用与问题相同的语言。
+  query:
+    zh_prefixes: ["请问", "请帮我", "帮我", "我想知道", "告诉我", "查一下", "查询", "搜索一下", "请"]
+    zh_suffixes: ["在哪举办", "在哪里举办", "在哪举行", "在哪里举行", "什么时候", "哪一年", "哪一天", "在哪里", "是哪些", "有哪些", "哪一位", "哪一个", "哪一家", "是多少", "有多少", "多少钱", "怎么样", "为什么", "是什么", "是谁", "哪位", "哪个", "哪家", "何时", "在哪", "如何", "是", "吗", "呢"]
+    en_wh_words: ["who", "what", "when", "where", "which", "why", "how"]
+    en_verbs: ["is", "are", "was", "were", "did", "does", "do", "has", "have", "had", "won", "wins", "invented", "created", "wrote", "directed", "founded", "owns", "holds", "made", "built", "discovered"]
+
 presets:
   standard:
     name: 标准模式
     description: 带联网搜索和网页读取的通用助手
-    plugins: [web-search, web-image-search, web-fetch]
+    plugins: [web-search, web-image-search, web-fetch, web-baike, web-finreport]
 
   offline:
     name: 离线模式
     description: 不挂任何工具
     plugins: []
+
