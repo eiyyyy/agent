@@ -3245,6 +3245,152 @@ def social_platform_lookup(question: str, timeout: int = 14) -> str:
     return out
 
 
+def _extract_report_date_from_page(raw: str, person: str, year_hint: str = "") -> str:
+    """从官方报告页正文中提取“实际举行日期”，优先带报告/讲座/会议时间标签的日期。"""
+    page_text = re.sub(r"\s+", " ", _html_text(raw) or "")
+    if not page_text or person not in page_text:
+        return ""
+    date_pat = r"(20\d{2}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日)"
+    label_pats = [
+        r"(?:报告时间|举行时间|报告日期|讲座时间|活动时间|会议时间)[：:\s]{0,8}" + date_pat,
+        r"(?<!发布)(?<!更新)(?<!发表)(?:时间|日期)[：:\s]{0,8}" + date_pat,
+    ]
+    for pat in label_pats:
+        for dm in re.finditer(pat, page_text):
+            date = re.sub(r"\s+", "", dm.group(1))
+            if year_hint and not date.startswith(year_hint):
+                continue
+            return date
+    pm = re.search(re.escape(person), page_text)
+    if pm:
+        around = page_text[max(0, pm.start() - 140): pm.end() + 320]
+        for dm in re.finditer(date_pat, around):
+            date = re.sub(r"\s+", "", dm.group(1))
+            if year_hint and not date.startswith(year_hint):
+                continue
+            return date
+    return ""
+
+
+def _academic_report_dates_lookup(
+    question: str,
+    persons: list[str],
+    institution: str,
+    room: str,
+    deadline: float,
+) -> list[dict]:
+    """并行核实多位报告人的官方页面与报告举行日期（按人物顺序返回结构化结果）。"""
+    import time as _time
+    from collections import Counter
+
+    year_m = re.search(r"(20\d{2})\s*年", question or "")
+    year_hint = year_m.group(1) if year_m else ""
+    report_word = "报告" if "报告" in (question or "") else (
+        "讲座" if "讲座" in (question or "") else "通知"
+    )
+    report_re = re.compile(r"报告|讲座|预告|论坛|研讨|学术|通知")
+
+    def resolve(person: str) -> dict | None:
+        tried: set[str] = set()
+        base_q = " ".join(x for x in (person, institution, report_word, room) if x)
+
+        def try_candidates(items: list[dict]) -> dict | None:
+            ordered = sorted(
+                items,
+                key=lambda it: (
+                    0 if person in (it.get("title", "") + " " + it.get("snippet", "")) else 1,
+                    0 if report_re.search(it.get("title", "") + " " + it.get("snippet", "")) else 1,
+                ),
+            )
+            for it in ordered:
+                url = it.get("url", "")
+                host = urlsplit(url).netloc.lower()
+                if not url or url in tried or "edu.cn" not in host:
+                    continue
+                txt = it.get("title", "") + " " + it.get("snippet", "")
+                if not report_re.search(txt):
+                    continue
+                tried.add(url)
+                left = deadline - _time.time()
+                if left < 1.5:
+                    return None
+                raw, _ = _fetch_text(url, int(max(2, min(4, left))))
+                if not raw:
+                    continue
+                date = _extract_report_date_from_page(raw, person, year_hint)
+                if not date:
+                    continue
+                title = re.sub(r"\s+", " ", it.get("title", "")).strip()[:120]
+                return {
+                    "title": title or f"{person}报告页",
+                    "snippet": f"报告人：{person}；页面原文：{date}",
+                    "url": url,
+                }
+            return None
+
+        found: list[dict] = []
+        try:
+            found = _so_search(
+                base_q,
+                limit=6,
+                timeout=min(4, max(2, int(deadline - _time.time()))),
+            )
+        except Exception:
+            found = []
+        hit = try_candidates(found)
+        if hit:
+            return hit
+
+        # 从检索结果中的高校域名推断学校根域；优先标题/摘要明确出现校名的根域。
+        root_scores: dict[str, int] = {}
+        for it in found:
+            host = urlsplit(it.get("url", "")).netloc.lower()
+            if "edu.cn" not in host:
+                continue
+            root = ".".join(host.split(".")[-3:])
+            txt = it.get("title", "") + " " + it.get("snippet", "")
+            score = 0
+            if institution and institution in txt:
+                score += 5
+            if person in txt:
+                score += 1
+            if report_re.search(txt):
+                score += 1
+            root_scores[root] = root_scores.get(root, 0) + score
+        roots = [r for r, _ in Counter(root_scores).most_common(2)]
+        for root in roots:
+            left = deadline - _time.time()
+            if left < 2.0:
+                break
+            try:
+                probe = _so_search(
+                    f"site:{root} {person}",
+                    limit=5,
+                    timeout=min(4, max(2, int(left))),
+                )
+            except Exception:
+                probe = []
+            hit = try_candidates(probe)
+            if hit:
+                return hit
+        return None
+
+    ordered_results: list[dict] = []
+    targets = persons[:3]
+    if not targets:
+        return []
+    workers = min(3, len(targets))
+    try:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            resolved = list(pool.map(resolve, targets))
+    except Exception:
+        resolved = [resolve(p) for p in targets]
+    for item in resolved:
+        if item:
+            ordered_results.append(item)
+    return ordered_results
+
+
 def general_search_lookup(question: str, search_text: str = "", timeout: int = 12) -> str:
     """通用网页补查：360 索引按问句中的人物/机构/属性词生成短查询，补充主搜索漏召回。"""
     import time as _time
@@ -3295,6 +3441,17 @@ def general_search_lookup(question: str, search_text: str = "", timeout: int = 1
     if host_hits:
         domain = max(host_hits, key=lambda h: host_hits[h])
 
+    if persons and institution and re.search(r"报告|讲座|会议|论坛", q):
+        report_results = _academic_report_dates_lookup(
+            q, persons, institution, room, deadline
+        )
+        if report_results and len(report_results) >= min(len(persons), 3):
+            lines = ["通用网页补查（360 公开索引）："]
+            for it in report_results[:8]:
+                lines.append(
+                    f"【{it['title']}】\nURL：{it['url']}\n摘要：{it['snippet']}"
+                )
+            return "\n".join(lines)[:3600]
     queries: list[str] = []
     if persons and institution:
         report_word = "报告" if "报告" in q else ("讲座" if "讲座" in q else "通知")

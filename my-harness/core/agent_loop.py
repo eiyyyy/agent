@@ -1692,11 +1692,17 @@ class AgentLoop:
                     social_text = ""
                 if social_text.strip():
                     parts.append(social_text.strip()[:5200])
-            if time.time() < deep_deadline - 10 and re.search(
+            if time.time() < deep_deadline - 4 and re.search(
                 r"(?:博士|教授|老师|先生|女士|专家|学者|院士)|[「『“\"]|@[A-Za-z0-9_]",
                 question,
             ):
-                left = int(max(2, min(8, deep_deadline - time.time())))
+                is_report_q = bool(
+                    re.search(r"报告|讲座", question)
+                    and re.search(r"日期|时间|哪天|何时", question)
+                    and len(re.findall(r"(?:博士|教授|老师|先生|女士|专家|学者|院士)", question)) >= 2
+                )
+                cap = 18 if is_report_q else 8
+                left = int(max(2, min(cap, deep_deadline - time.time())))
                 try:
                     fallback_text = general_search_lookup(question, search_text, left)
                 except Exception:
